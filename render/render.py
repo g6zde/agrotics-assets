@@ -94,7 +94,8 @@ function build(){
       d.style.background = e.color;
       if(e.radius) d.style.borderRadius = e.radius + 'px';
     } else if(e.kind === 'text'){
-      d.textContent = e.text;
+      if(e.count){ d.innerHTML = e.text + '<span style="font-size:.42em;margin-left:.08em">' + (e.suffix || '') + '</span>'; }
+      else d.textContent = e.text;
       const s = d.style;
       s.fontWeight = e.weight; s.fontSize = e.size + 'px'; s.color = e.color;
       s.textAlign = e.align || 'left';
@@ -155,11 +156,19 @@ function setTime(t){
     d.style.display = vis ? '' : 'none';
     if(!vis) continue;
     const A = e.anims || [];
-    const fades = A.filter(a=>a.type==='fade').map(a=>({time:a.time,dur:a.dur,from:0,to:1,ease:a.ease}));
+    const fades = A.filter(a=>a.type==='fade').map(a=>({time:a.time,dur:a.dur,from:a.from==null?0:a.from,to:a.to==null?1:a.to,ease:a.ease}));
+    const scxs = A.filter(a=>a.type==='scalex').map(a=>({time:a.time,dur:a.dur,from:a.from,to:a.to,ease:a.ease}));
     const scales = A.filter(a=>a.type==='scale').map(a=>({time:a.time,dur:a.dur,from:a.from,to:a.to,ease:a.ease}));
     const slides = A.filter(a=>a.type==='slide');
     let op = seqVal(fades, local, 1);
     let sc = seqVal(scales, local, 1);
+    const sx = seqVal(scxs, local, 1);
+    if(e.count){
+      const p = ease('out', clamp01((local - e.count.t0) / e.count.dur));
+      const v = e.count.to * p;
+      d.innerHTML = (e.count.dec ? v.toFixed(e.count.dec) : String(Math.round(v))) +
+        '<span style="font-size:.42em;margin-left:.08em">' + (e.suffix || '') + '</span>';
+    }
     let tx = 0, ty = 0;
     for(const a of slides){
       const p = ease(a.ease, clamp01((local - a.time) / a.dur));
@@ -169,7 +178,7 @@ function setTime(t){
     }
     d.style.opacity = op * (e.opacity == null ? 1 : e.opacity);
     const ax = (e.ax || 0) * 100, ay = (e.ay || 0) * 100;
-    d.style.transform = 'translate(' + (e.x + tx) + 'px,' + (e.y + ty) + 'px) scale(' + sc + ') translate(-' + ax + '%,-' + ay + '%)';
+    d.style.transform = 'translate(' + (e.x + tx) + 'px,' + (e.y + ty) + 'px) scale(' + (sc * sx) + ',' + sc + ') translate(-' + ax + '%,-' + ay + '%)';
   }
 }
 
@@ -269,17 +278,20 @@ def split_sentences(text):
     return [s for s in t.split(". ") if s.strip()]
 
 
-def scene_times(script, audio_dur):
-    """Same timing rules the Make scenario used: scene 1 = sentence 1, etc."""
+def scene_times(script, audio_dur, min2=3.8):
+    """Same timing rules the Make scenario used: scene 1 = sentence 1, etc.
+
+    min2 is the shortest scene 2 may be (the stat and myth layouts need a little longer)."""
+    extra = max(0.0, min2 - 3.8)
     sents = split_sentences(script)
     total = len(" ".join(sents)) or 1
     l1 = len(sents[0]) if sents else total // 3
     l2 = len(sents[1]) if len(sents) > 1 else total // 3
     t1 = max(3.0, audio_dur * l1 / total)
-    t2 = max(6.8, audio_dur * (l1 + l2) / total)
-    t3 = max(9.8, audio_dur + 0.5)
+    t2 = max(6.8 + extra, audio_dur * (l1 + l2) / total)
+    t3 = max(9.8 + extra, audio_dur + 0.5)
     t1 = math.floor(t1 * 100) / 100
-    t2 = max(t1 + 3.0, math.floor(t2 * 100) / 100)
+    t2 = max(t1 + min2, math.floor(t2 * 100) / 100)
     t3 = max(t2 + 3.0, math.floor(t3 * 100) / 100)
     return t1, t2, t3
 
@@ -311,8 +323,36 @@ def parse_fields(raw):
     return [""] + parts[:15]
 
 
+EXTRA_KEYS = ["style", "num", "unit", "statlabel", "lab1", "val1", "lab2", "val2", "myth", "fact",
+              "labm", "labf"]
+
+
+def parse_extras(raw):
+    raw = (raw or "").strip()
+    a, b = raw.find("{"), raw.rfind("}")
+    if a != -1 and b > a:
+        try:
+            d = json.loads(raw[a:b + 1])
+            return {k: clean(str(d.get(k, ""))) for k in EXTRA_KEYS}
+        except ValueError:
+            pass
+    return {k: "" for k in EXTRA_KEYS}
+
+
+def pick_style(x):
+    """steps (default) | stat | myth. Falls back to steps when the fields the style needs are missing."""
+    st = x["style"].lower()
+    if st == "stat" and re.fullmatch(r"\d{1,3}([.,]\d)?", x["num"]) and x["statlabel"]:
+        return "stat"
+    if st == "myth" and x["myth"] and x["fact"]:
+        return "myth"
+    return "steps"
+
+
 def htmlreel_spec(fields_raw, script, audio_dur):
     f = parse_fields(fields_raw)
+    x = parse_extras(fields_raw)
+    style = pick_style(x)
 
     theme = f[1].lower() if f[1].lower() in PALETTES else "dark"
     pal = PALETTES[theme]
@@ -325,7 +365,7 @@ def htmlreel_spec(fields_raw, script, audio_dur):
     ill1 = ill(f[2], "leaf")
     ill3 = ill(f[15], ill1)
     logo = "logo-white.svg" if theme == "dark" else "logo-dark.svg"
-    t1, t2, t3 = scene_times(script, audio_dur)
+    t1, t2, t3 = scene_times(script, audio_dur, {"stat": 5.4, "myth": 6.6}.get(style, 3.8))
 
     els = []
 
@@ -389,19 +429,98 @@ def htmlreel_spec(fields_raw, script, audio_dur):
          after=b if b is not None else a, gap=28)
 
     # scene 2
-    a = text(f[7], .07, .15, 100, 800, fg, t1, t2 - t1, [slide(.2, .7, "up", .08 * H), fade(.2, .5)], **HEAD)
-    text(f[8], .07, .22, 100, 800, accent, t1, t2 - t1, [slide(.5, .7, "up", .08 * H), fade(.5, .5)],
-         after=a, gap=4, **HEAD)
-    steps = [(.41, f[9], accent, 1.0), (.54, f[10], accent2, 1.7), (.67, f[11], accent, 2.4)]
-    for i, (y, label, col, t0) in enumerate(steps, 1):
-        els.append({"kind": "circle", "color": col, "x": .07 * W, "y": y * H, "ax": 0, "ay": 0,
-                    "w": .12 * W, "h": .12 * W, "time": t1, "dur": t2 - t1,
-                    "anims": [scale(t0, .5, 0, 1.1, "out"), scale(t0 + .5, .2, 1.1, 1.0)]})
-        text(str(i), .13, y + .0, 52, 800, bg, t1, t2 - t1, [fade(t0 + .2, .4)], w=.10, ax=.5, ay=0,
-             align="center", lh=2.2 * .12 * W / 52 / 2.2)
-        text(label, .23, y + .018, 54, 700, fg, t1, t2 - t1,
-             [slide(t0, .6, "left", .08 * W), fade(t0, .5)], w=.70,
-             fit={"lines": 2, "min": .6}, lh=1.1)
+    d2 = t2 - t1
+
+    def rect(color, x_, y_, w_, h_, anims, radius=0, ax=0, ay=0, opacity=None):
+        e = {"kind": "rect", "color": color, "x": x_, "y": y_, "ax": ax, "ay": ay, "w": w_, "h": h_,
+             "time": t1, "dur": d2, "anims": anims}
+        if radius:
+            e["radius"] = radius
+        if opacity is not None:
+            e["opacity"] = opacity
+        els.append(e)
+        return len(els) - 1
+
+    def dim(t0):
+        return anim("fade", t0, .5, "lin", **{"from": 1, "to": .38})
+
+    if style == "stat":
+        a = text(f[7], .07, .15, 100, 800, fg, t1, d2, [slide(.2, .7, "up", .08 * H), fade(.2, .5)], **HEAD)
+        b = text(f[8], .07, .22, 100, 800, accent, t1, d2, [slide(.5, .7, "up", .08 * H), fade(.5, .5)],
+                 after=a, gap=4, **HEAD)
+        prev = b if b is not None else a
+        num = x["num"].replace(",", ".")
+        suffix = re.sub(r"[^\w%+.$ ]", "", x["unit"])[:6]
+        els.append({"kind": "text", "text": num, "x": .07 * W, "y": .30 * H, "ax": 0, "ay": 0, "w": .86 * W,
+                    "size": 330, "weight": 800, "color": accent, "align": "left", "lh": 1.0, "nowrap": True,
+                    "fit": {"lines": 1, "min": .5}, "time": t1, "dur": d2,
+                    "count": {"to": float(num), "dec": 1 if "." in num else 0, "t0": .9, "dur": 1.7},
+                    "suffix": suffix, "after": prev, "gap": 30,
+                    "anims": [scale(.9, .6, .8, 1.0, "out"), fade(.9, .4)]})
+        numi = len(els) - 1
+        text(x["statlabel"], .07, .52, 54, 700, fg, t1, d2, [slide(2.3, .6, "up", .04 * H), fade(2.3, .5)],
+             fit={"lines": 2, "min": .6}, lh=1.1, after=numi, gap=16)
+        rows = []
+        for lab, val, col in ((x["lab1"], x["val1"], accent2), (x["lab2"], x["val2"], accent)):
+            m = re.search(r"\d+([.,]\d+)?", val)
+            if lab and m:
+                rows.append((lab[:18], val[:9], float(m.group(0).replace(",", ".")), col))
+        if len(rows) == 2 and max(r[2] for r in rows) > 0:
+            top = max(r[2] for r in rows)
+            for k, (lab, val, v, col) in enumerate(rows):
+                y = .655 + k * .105
+                t0 = 3.1 + k * .6
+                text(lab, .07, y, 36, 600, muted, t1, d2, [fade(t0, .4)], w=.55, fit={"lines": 1, "min": .6})
+                text(val, .93, y, 36, 800, fg, t1, d2, [fade(t0 + .6, .4)], w=.30, ax=1, align="right",
+                     fit={"lines": 1, "min": .6})
+                rect(fg, .07 * W, (y + .032) * H, .86 * W, 40, [fade(t0, .4)], radius=20, opacity=.12)
+                rect(col, .07 * W, (y + .032) * H, max(.04, v / top) * .86 * W, 40,
+                     [fade(t0, .2), anim("scalex", t0, 1.0, "out", **{"from": 0, "to": 1})], radius=20)
+    elif style == "myth":
+        labm = (x["labm"] or "MYTH")[:10]
+        labf = (x["labf"] or "FACT")[:10]
+        cw, cx0, pad = .86 * W, .07 * W, 48
+        red = "#E2574C"                       # myth is always red, fact always green, whatever the theme
+        green = "#1DD1A1" if theme == "dark" else "#16A27C"
+
+        def card(y, h, col, label, body, t0, size, lines, tdim=None):
+            fade_in = [slide(t0, .7, "up", .05 * H), fade(t0, .5)]
+            extra = [dim(tdim)] if tdim else []
+            rect(col + "26", cx0, y, cw, h, fade_in + extra, radius=36)
+            rect(col, cx0, y, 12, h, fade_in + extra, radius=6)
+            pill = text(label, (cx0 + pad) / W, (y + pad) / H, 30, 800, bg, t1, d2, fade_in + extra, w=.5,
+                        upper=True, pill=col, padding="12px 28px", letter=3, fit={"lines": 1, "min": .6})
+            text(body, (cx0 + pad) / W, 0, size, 700, fg, t1, d2, fade_in + extra, w=(cw - 2 * pad) / W,
+                 fit={"lines": lines, "min": .55}, lh=1.14, after=pill, gap=26)
+
+        card(300, 520, red, labm, x["myth"][:70], .3, 70, 4, tdim=2.7)
+        card(870, 600, green, labf, x["fact"][:80], 3.5, 70, 4)
+
+        def icon(cx, cy, t0, color, path):
+            r = 58
+            els.append({"kind": "html", "x": cx - r, "y": cy - r, "w": 2 * r, "h": 2 * r, "ax": 0, "ay": 0,
+                        "time": t1, "dur": d2,
+                        "anims": [scale(t0, .45, 0, 1.15, "out"), scale(t0 + .45, .2, 1.15, 1.0)],
+                        "html": ('<svg width="%d" height="%d" viewBox="0 0 116 116"><circle cx="58" cy="58" r="58" '
+                                 'fill="%s"/><path d="%s" fill="none" stroke="%s" stroke-width="12" '
+                                 'stroke-linecap="round" stroke-linejoin="round"/></svg>') % (2 * r, 2 * r, color,
+                                                                                           path, bg)})
+        icon(cx0 + cw - 90, 300 + 76, 2.2, red, "M38 38 L78 78 M78 38 L38 78")
+        icon(cx0 + cw - 90, 870 + 76, 4.2, green, "M34 60 L52 78 L84 40")
+    else:
+        a = text(f[7], .07, .15, 100, 800, fg, t1, t2 - t1, [slide(.2, .7, "up", .08 * H), fade(.2, .5)], **HEAD)
+        text(f[8], .07, .22, 100, 800, accent, t1, t2 - t1, [slide(.5, .7, "up", .08 * H), fade(.5, .5)],
+             after=a, gap=4, **HEAD)
+        steps = [(.41, f[9], accent, 1.0), (.54, f[10], accent2, 1.7), (.67, f[11], accent, 2.4)]
+        for i, (y, label, col, t0) in enumerate(steps, 1):
+            els.append({"kind": "circle", "color": col, "x": .07 * W, "y": y * H, "ax": 0, "ay": 0,
+                        "w": .12 * W, "h": .12 * W, "time": t1, "dur": t2 - t1,
+                        "anims": [scale(t0, .5, 0, 1.1, "out"), scale(t0 + .5, .2, 1.1, 1.0)]})
+            text(str(i), .13, y + .0, 52, 800, bg, t1, t2 - t1, [fade(t0 + .2, .4)], w=.10, ax=.5, ay=0,
+                 align="center", lh=2.2 * .12 * W / 52 / 2.2)
+            text(label, .23, y + .018, 54, 700, fg, t1, t2 - t1,
+                 [slide(t0, .6, "left", .08 * W), fade(t0, .5)], w=.70,
+                 fit={"lines": 2, "min": .6}, lh=1.1)
 
     # scene 3
     a = text(f[12], .07, .48, 100, 800, fg, t2, t3 - t2, [slide(.7, .7, "up", .08 * H), fade(.7, .5)], **HEAD)
